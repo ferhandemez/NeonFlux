@@ -1,0 +1,976 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Neon Flux Merge V3.9</title>
+    <style>
+        body {
+            margin: 0;
+            background-color: #050505;
+            color: #fff;
+            font-family: 'Courier New', monospace;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        #ui-container {
+            position: absolute;
+            top: 20px;
+            width: 100%;
+            text-align: center;
+            pointer-events: none;
+            z-index: 10;
+        }
+
+        h1 {
+            font-size: 24px;
+            letter-spacing: 4px;
+            margin: 0;
+            color: #888;
+            text-transform: uppercase;
+            text-shadow: 0 0 10px rgba(255,255,255,0.1);
+        }
+
+        #level-indicator {
+            font-size: 16px;
+            font-weight: bold;
+            color: #00ffcc;
+            margin-top: 5px;
+            text-shadow: 0 0 15px rgba(0, 255, 204, 0.6);
+        }
+
+        #limit-indicator {
+            font-size: 18px;
+            color: #fff;
+            margin-top: 8px;
+            font-weight: bold;
+            background: rgba(0,0,0,0.5);
+            padding: 5px 15px;
+            border-radius: 20px;
+            border: 1px solid #444;
+            display: inline-block;
+        }
+
+        canvas {
+            background: #0a0a0a;
+            border-radius: 12px;
+            box-shadow: 0 30px 60px rgba(0,0,0,0.9), 0 0 20px rgba(0,0,0,0.5) inset;
+            cursor: crosshair;
+            touch-action: none;
+        }
+
+        #instruction {
+            position: absolute;
+            bottom: 30px;
+            font-size: 11px;
+            color: #666;
+            letter-spacing: 1px;
+            pointer-events: none;
+            text-align: center;
+            line-height: 1.5;
+        }
+
+        #reset-btn {
+            pointer-events: auto;
+            cursor: pointer;
+            font-size: 24px;
+            position: absolute;
+            right: 20px;
+            top: 50%;
+            transform: translateY(-50%);
+            color: #ff0055;
+            transition: transform 0.2s;
+        }
+        #reset-btn:hover { transform: translateY(-50%) scale(1.2); }
+
+        .highlight { color: #fff; font-weight: bold; }
+        .fade-text { animation: fade 3s infinite; }
+        @keyframes fade { 0%,100% { opacity: 0.6; } 50% { opacity: 1; } }
+        .error-text { color: #ff0055 !important; border-color: #ff0055 !important; }
+        .frozen-text { color: #00ccff; font-weight: bold; }
+        .fuse-text { color: #ffaa00; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+<div id="ui-container">
+    <h1 id="title-text">FLUX V3.9</h1>
+    <div id="level-indicator">LEVEL 1</div>
+    <div id="limit-indicator">
+        HAMLE: 1 / 1
+        <span id="reset-btn" onclick="resetCurrentLevel()">↺</span>
+    </div>
+</div>
+
+<canvas id="gameCanvas"></canvas>
+
+<div id="instruction" class="fade-text">
+    <span class="highlight">SÜRÜKLE:</span> KEMER ÇİZ<br>
+    <span class="highlight">HATTA BAS:</span> ÇALIŞTIR / ADIM AT<br>
+    <span class="frozen-text">BUZ:</span> MERGE İLE ÇÖZ &nbsp;|&nbsp; <span class="fuse-text">SAYAÇ:</span> SÜRELİ MERGE
+</div>
+
+<script>
+/**
+ * V3.9 MOTOR AYARLARI
+ */
+const CONFIG = {
+    gridSize: 8,
+    cellSize: 55,
+    padding: 30,
+    lerpSpeed: 0.25,
+    logicSpeed: 8,
+    colors: {
+        grid: '#151515',
+        beltPipe: '#2a2a2a',
+        beltInner: '#050505',
+        beltActive: '#fff',
+        obstacle: '#252525',
+        types: {
+            'R': { hex: '#ff0055', glow: '#ff4d88' },
+            'B': { hex: '#00ccff', glow: '#80e5ff' },
+            'G': { hex: '#00ff66', glow: '#80ffb2' },
+            'Y': { hex: '#ffcc00', glow: '#ffe580' }
+        }
+    }
+};
+
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const uiLevel = document.getElementById('level-indicator');
+const uiLimit = document.getElementById('limit-indicator');
+
+let totalSize = CONFIG.gridSize * CONFIG.cellSize + (CONFIG.padding * 2);
+canvas.width = totalSize;
+canvas.height = totalSize;
+
+// --- LEVEL VERİLERİ ---
+// fCount: Buzun çözülmesi için gereken sahne geneli merge sayısı
+// fuse: Patlamadan önce yapılması gereken merge hamlesi sayısı
+const LEVELS = [
+    {
+        name: "BAŞLANGIÇ",
+        moves: 1,
+        map: [
+            {x:2,y:3,t:'R'}, {x:3,y:3,t:'R'},
+            {x:5,y:4,t:'B'}, {x:5,y:5,t:'B'}
+        ],
+        obstacles: []
+    },
+    {
+        name: "BUZUL ÇAĞI",
+        moves: 3,
+        map: [
+            {x:2,y:2,t:'B', fCount: 1}, // 1 Merge olunca çözülür
+            {x:5,y:2,t:'B'},
+            {x:2,y:5,t:'R'},
+            {x:5,y:5,t:'R'}
+        ],
+        obstacles: []
+    },
+    {
+        name: "ZAMANLA YARIŞ",
+        moves: 4,
+        map: [
+            {x:3,y:3,t:'G', fuse:3}, // 3 Hamlede birleşmeli
+            {x:3,y:4,t:'G'},
+            {x:4,y:3,t:'G'},
+            {x:4,y:4,t:'G'}
+        ],
+        obstacles: []
+    },
+    {
+        name: "KİLİT",
+        moves: 1,
+        map: [
+            {x:2,y:2,t:'Y'}, {x:5,y:5,t:'Y'},
+            {x:2,y:5,t:'Y'}, {x:5,y:2,t:'Y'}
+        ],
+        obstacles: [{x:3,y:3}, {x:4,y:3}, {x:3,y:4}, {x:4,y:4}]
+    },
+    {
+        name: "KRİTİK GÖREV",
+        moves: 5,
+        map: [
+            {x:0,y:0,t:'R', fuse:4},
+            {x:7,y:7,t:'R', fCount:2}, // 2 kere başka yerde merge olmalı
+            {x:0,y:7,t:'B'},
+            {x:1,y:7,t:'B'},
+            {x:7,y:0,t:'B'},
+            {x:6,y:0,t:'B'}
+        ],
+        obstacles: [
+            {x:3,y:3}, {x:4,y:4}, {x:3,y:4}, {x:4,y:3}
+        ]
+    },
+    {
+        name: "TREN YOLU",
+        moves: 2,
+        map: [
+            {x:0,y:4,t:'R'}, {x:1,y:4,t:'R'}, {x:2,y:4,t:'R'},
+            {x:5,y:4,t:'B'}, {x:6,y:4,t:'B'}, {x:7,y:4,t:'B'}
+        ],
+        obstacles: [{x:3,y:0},{x:3,y:1},{x:3,y:2},{x:3,y:5},{x:3,y:6},{x:3,y:7}]
+    },
+    {
+        name: "KAOS",
+        moves: 3,
+        map: [
+            {x:0,y:0,t:'G'}, {x:7,y:7,t:'G'},
+            {x:7,y:0,t:'R'}, {x:0,y:7,t:'R'},
+            {x:3,y:3,t:'B'}, {x:4,y:4,t:'B'}
+        ],
+        obstacles: [
+            {x:1,y:1}, {x:6,y:1}, {x:1,y:6}, {x:6,y:6}
+        ]
+    },
+    {
+        name: "HAPİSHANE",
+        moves: 3,
+        map: [
+            {x:3,y:3,t:'R', fCount: 1}, {x:4,y:4,t:'R'},
+            {x:0,y:0,t:'B'}, {x:1,y:0,t:'B'},
+            {x:7,y:7,t:'B'}, {x:6,y:7,t:'B'}
+        ],
+        obstacles: [
+            {x:2,y:2}, {x:3,y:2}, {x:4,y:2}, {x:5,y:2},
+            {x:2,y:5}, {x:3,y:5}, {x:4,y:5}, {x:5,y:5},
+            {x:2,y:3}, {x:2,y:4}, {x:5,y:3}, {x:5,y:4}
+        ]
+    }
+];
+
+// --- STATE ---
+let state = {
+    levelIdx: 0,
+    grid: [],
+    beltRect: { x:0, y:0, w:0, h:0 },
+    maxMoves: 0,
+    movesUsed: 0,
+    isRunning: false,
+    particles: [],
+    frame: 0,
+    isLevelLoading: false,
+    gameOver: false,
+    interactionMode: null,
+    isDragging: false,
+    dragStart: {gx:0, gy:0},
+    currentDragRect: null,
+    runStartTime: 0,
+    didTickDuringHold: false
+};
+
+// --- INIT ---
+function initLevel(idx) {
+    state.levelIdx = idx % LEVELS.length;
+    let lvlData = LEVELS[state.levelIdx];
+    state.maxMoves = lvlData.moves;
+    state.movesUsed = 0;
+    state.gameOver = false;
+
+    uiLevel.innerText = `${lvlData.name} (LEVEL ${state.levelIdx + 1})`;
+    uiLevel.style.color = "#00ffcc";
+    updateLimitUI();
+
+    state.grid = Array(CONFIG.gridSize).fill(null).map(() => Array(CONFIG.gridSize).fill(null));
+
+    lvlData.map.forEach(o => {
+        state.grid[o.y][o.x] = {
+            id: Math.random(),
+            type: o.t,
+            count: 1,
+            vx: o.x, vy: o.y, scale: 1,
+            isAnchor: false,
+            frozenCount: o.fCount || 0, // Buz sayacı
+            fuse: o.fuse || 0           // Fitil sayacı
+        };
+    });
+
+    lvlData.obstacles.forEach(o => {
+        state.grid[o.y][o.x] = { type: 'OBSTACLE' };
+    });
+
+    state.particles = [];
+    state.isLevelLoading = false;
+    state.isRunning = false;
+    state.beltRect = {x:0, y:0, w:0, h:0};
+    state.currentDragRect = null;
+    state.interactionMode = null;
+}
+
+window.resetCurrentLevel = function() {
+    initLevel(state.levelIdx);
+}
+
+function updateLimitUI() {
+    let html = `HAMLE: ${state.movesUsed} / ${state.maxMoves} <span id="reset-btn" onclick="resetCurrentLevel()">↺</span>`;
+    uiLimit.innerHTML = html;
+
+    if(state.gameOver) {
+        uiLimit.innerHTML = `PATLADI! <span id="reset-btn" onclick="resetCurrentLevel()">↺</span>`;
+        uiLimit.className = 'error-text';
+    } else if(state.movesUsed > state.maxMoves) {
+        uiLimit.className = 'error-text';
+    } else {
+        uiLimit.className = '';
+    }
+}
+
+// --- LOGIC ---
+
+function getPathFromRect(r) {
+    let path = [];
+    if(r.w < 1 || r.h < 1) return [];
+    let maxX = r.x + r.w;
+    let maxY = r.y + r.h;
+
+    if (r.h === 1) {
+        for (let x = r.x; x < maxX; x++) path.push({x, y: r.y});
+    } else if (r.w === 1) {
+        for (let y = r.y; y < maxY; y++) path.push({x: r.x, y});
+    } else {
+        for (let x = r.x; x < maxX - 1; x++) path.push({x, y: r.y});
+        for (let y = r.y; y < maxY - 1; y++) path.push({x: maxX - 1, y});
+        for (let x = maxX - 1; x > r.x; x--) path.push({x, y: maxY - 1});
+        for (let y = maxY - 1; y > r.y; y--) path.push({x: r.x, y});
+    }
+    return path;
+}
+
+function getPreviousItem(currentIndex, beltItems) {
+    let len = beltItems.length;
+    for (let k = 1; k < len; k++) {
+        let idx = (currentIndex - k + len) % len;
+        if (beltItems[idx].val) {
+            return beltItems[idx].val;
+        }
+    }
+    return null;
+}
+
+function tickFuses() {
+    let exploded = false;
+    for(let y=0; y<CONFIG.gridSize; y++) {
+        for(let x=0; x<CONFIG.gridSize; x++) {
+            let obj = state.grid[y][x];
+            if(obj && obj.fuse > 0) {
+                obj.fuse--;
+                obj.scale = 1.3;
+                if(obj.fuse === 0) exploded = true;
+            }
+        }
+    }
+    if(exploded) {
+        state.gameOver = true;
+        state.isRunning = false;
+        updateLimitUI();
+    }
+}
+
+// Global olarak donmuşları çözer
+function decreaseFrozenCounters() {
+    for(let y=0; y<CONFIG.gridSize; y++) {
+        for(let x=0; x<CONFIG.gridSize; x++) {
+            let obj = state.grid[y][x];
+            if(obj && obj.frozenCount > 0) {
+                obj.frozenCount--;
+                // Görsel efekt
+                obj.scale = 1.2;
+                spawnParticles(x, y, obj.type); // Buz kırılma efekti gibi
+            }
+        }
+    }
+}
+
+function runSingleTick() {
+    if(state.gameOver) return;
+
+    const path = getPathFromRect(state.beltRect);
+    if (path.length < 2) return;
+
+    state.didTickDuringHold = true;
+
+    let beltItems = [];
+    let colors = new Set();
+    let objCount = 0;
+    let obstacleCount = 0;
+
+    for (let i = 0; i < path.length; i++) {
+        let p = path[i];
+        let cell = state.grid[p.y][p.x];
+        beltItems.push({ pos: p, val: cell, index: i });
+
+        if (cell) {
+            if (cell.type === 'OBSTACLE') {
+                obstacleCount++;
+            } else {
+                colors.add(cell.type);
+                objCount++;
+                cell.isAnchor = false;
+            }
+        }
+    }
+
+    if (objCount === 0) return;
+
+    // Buzlu top varsa "Saf Döngü" (tek noktaya toplama) çalışmaz, trafik çalışır
+    let hasFrozen = beltItems.some(i => i.val && i.val.frozenCount > 0);
+
+    let isPureLoop = (colors.size === 1 && obstacleCount === 0 && !hasFrozen && objCount > 1);
+
+    let updates = [];
+    let mergeHappened = false;
+
+    if (isPureLoop) {
+        // --- SAFE ANCHOR LOGIC ---
+        let candidates = beltItems.filter(i => i.val && i.val.type !== 'OBSTACLE');
+        candidates.sort((a, b) => {
+            if (b.val.count !== a.val.count) return b.val.count - a.val.count;
+            return a.val.id - b.val.id;
+        });
+
+        let anchor = candidates[0];
+        anchor.val.isAnchor = true;
+
+        for (let i = 0; i < beltItems.length; i++) {
+            let curr = beltItems[i];
+            if (!curr.val || curr.val === anchor.val) continue;
+
+            let nextIdx = (curr.index + 1) % beltItems.length;
+            let nextPos = path[nextIdx];
+            let targetCell = state.grid[nextPos.y][nextPos.x];
+
+            if (targetCell === anchor.val) {
+                updates.push({ type: 'MERGE', from: curr.pos, to: nextPos, val: curr.val, target: targetCell });
+            } else if (!targetCell) {
+                updates.push({ type: 'MOVE', from: curr.pos, to: nextPos, val: curr.val });
+            }
+        }
+
+    } else {
+        // --- SMART MIXED TRAFFIC LOGIC ---
+        let shouldWait = new Array(beltItems.length).fill(false);
+
+        for (let i = 0; i < beltItems.length; i++) {
+            let curr = beltItems[i];
+            if (!curr.val || curr.val.type === 'OBSTACLE') continue;
+
+            // Donmuş top hareket edemez ve engel gibi davranır
+            if (curr.val.frozenCount > 0) {
+                shouldWait[i] = true;
+                continue;
+            }
+
+            let prevVal = getPreviousItem(i, beltItems);
+            if (prevVal && prevVal.type === curr.val.type) {
+                shouldWait[i] = true;
+                curr.val.isAnchor = true;
+            }
+        }
+
+        for (let i = 0; i < beltItems.length; i++) {
+            let curr = beltItems[i];
+
+            if (!curr.val || curr.val.type === 'OBSTACLE') continue;
+            if (shouldWait[i]) continue;
+
+            let nextIdx = (curr.index + 1) % beltItems.length;
+            let nextPos = path[nextIdx];
+            let targetCell = state.grid[nextPos.y][nextPos.x];
+
+            if (targetCell && targetCell.type === 'OBSTACLE') continue;
+
+            // Donmuş topa çarpınca dur (Merge olmaz)
+            if (targetCell && targetCell.frozenCount > 0) continue;
+
+            if (targetCell) {
+                if (targetCell.type === curr.val.type) {
+                    updates.push({ type: 'MERGE', from: curr.pos, to: nextPos, val: curr.val, target: targetCell });
+                }
+            } else {
+                updates.push({ type: 'MOVE', from: curr.pos, to: nextPos, val: curr.val });
+            }
+        }
+    }
+
+    updates.forEach(u => {
+        state.grid[u.from.y][u.from.x] = null;
+    });
+
+    updates.forEach(u => {
+        if (u.type === 'MERGE') {
+            mergeHappened = true;
+            u.target.count += u.val.count;
+            u.target.scale = 1.6;
+
+            // Eğer birleşen top fitilliyse, fitil sıfırlanır (kurtulduk)
+            // Ama burası hedef top. Eğer kaynak top fitilliyse ne olur?
+            // "Mergelemelisin" dendiği için, o topun yok olması veya birleşmesi yeterli.
+            // Hedefte birikmesi OK. Hedefin kendi fitili varsa o da sıfırlanabilir.
+            if(u.val.fuse > 0) {/*merged away*/}
+            if(u.target.fuse > 0) u.target.fuse = 0;
+
+            spawnParticles(u.to.x, u.to.y, u.val.type);
+        } else {
+            state.grid[u.to.y][u.to.x] = u.val;
+        }
+    });
+
+    // Eğer bu tickte herhangi bir merge olduysa, global buzları azalt
+    if (mergeHappened) {
+        decreaseFrozenCounters();
+    }
+
+    checkWin();
+}
+
+function updateLoop() {
+    if (state.isLevelLoading) return;
+
+    if (state.isRunning) {
+        state.frame++;
+        if (state.frame % CONFIG.logicSpeed === 0) {
+            runSingleTick();
+        }
+    }
+}
+
+function checkWin() {
+    if (state.isLevelLoading || state.gameOver) return;
+
+    let counts = {};
+    let hasObj = false;
+    for(let r of state.grid) for(let c of r) {
+        if(c && c.type !== 'OBSTACLE') {
+            hasObj = true;
+            counts[c.type] = (counts[c.type] || 0) + 1;
+        }
+    }
+
+    if(!hasObj) return;
+
+    let win = true;
+    for(let t in counts) if(counts[t] > 1) win = false;
+
+    if(win) {
+        state.isLevelLoading = true;
+        state.isRunning = false;
+        uiLevel.style.color = "#0f0";
+        uiLevel.innerText = "BÖLÜM TAMAMLANDI!";
+        spawnConfetti();
+
+        setTimeout(() => {
+            initLevel(state.levelIdx + 1);
+        }, 1800);
+    } else {
+        if (state.movesUsed >= state.maxMoves && state.beltRect.w === 0 && !state.isDragging) {
+            uiLimit.classList.add('error-text');
+        }
+    }
+}
+
+// --- VISUALS ---
+
+function lerp(start, end, amt) {
+    return (1 - amt) * start + amt * end;
+}
+
+function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const P = CONFIG.padding;
+    const C = CONFIG.cellSize;
+
+    ctx.fillStyle = CONFIG.colors.grid;
+    for(let y=0; y<=CONFIG.gridSize; y++) {
+        for(let x=0; x<=CONFIG.gridSize; x++) {
+            ctx.beginPath();
+            ctx.arc(P+x*C, P+y*C, 2, 0, Math.PI*2);
+            ctx.fill();
+        }
+    }
+
+    let activeRect = (state.interactionMode === 'DRAW' && state.currentDragRect) ? state.currentDragRect : state.beltRect;
+
+    if (activeRect && activeRect.w > 0 && activeRect.h > 0) {
+        drawBeltBackground(activeRect);
+    }
+
+    for(let y=0; y<CONFIG.gridSize; y++) {
+        for(let x=0; x<CONFIG.gridSize; x++) {
+            let obj = state.grid[y][x];
+            if(!obj) continue;
+
+            let px, py;
+
+            if (obj.type === 'OBSTACLE') {
+                px = P + x*C + C/2;
+                py = P + y*C + C/2;
+                drawObstacle(px, py);
+            } else {
+                obj.vx = lerp(obj.vx, x, CONFIG.lerpSpeed);
+                obj.vy = lerp(obj.vy, y, CONFIG.lerpSpeed);
+
+                if(Math.abs(obj.vx - x) > 1.5) obj.vx = x;
+                if(Math.abs(obj.vy - y) > 1.5) obj.vy = y;
+
+                obj.scale = lerp(obj.scale, 1, 0.1);
+
+                px = P + obj.vx*C + C/2;
+                py = P + obj.vy*C + C/2;
+
+                drawOrganelle(px, py, obj);
+            }
+        }
+    }
+
+    if (activeRect && activeRect.w > 0 && activeRect.h > 0) {
+        drawBeltForeground(activeRect);
+    }
+
+    updateParticles();
+    requestAnimationFrame(draw);
+}
+
+function drawPipePath(ctx, rect) {
+    const P = CONFIG.padding;
+    const C = CONFIG.cellSize;
+    let pathPoints = getPathFromRect(rect);
+    if (pathPoints.length === 0) return;
+    let points = pathPoints.map(p => ({ x: P + p.x * C + C/2, y: P + p.y * C + C/2 }));
+    ctx.beginPath();
+    ctx.moveTo(points[0].x, points[0].y);
+    for(let i=1; i<points.length; i++) ctx.lineTo(points[i].x, points[i].y);
+    ctx.closePath();
+}
+
+function drawBeltBackground(rect) {
+    const P = CONFIG.padding;
+    const C = CONFIG.cellSize;
+    ctx.save();
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    drawPipePath(ctx, rect);
+    ctx.lineWidth = C;
+    let isError = (state.movesUsed >= state.maxMoves && state.interactionMode === 'DRAW');
+    ctx.strokeStyle = isError ? CONFIG.colors.beltError : CONFIG.colors.beltPipe;
+    ctx.shadowBlur = 15;
+    ctx.shadowColor = "rgba(0,0,0,0.8)";
+    ctx.stroke();
+    drawPipePath(ctx, rect);
+    ctx.lineWidth = C - 10;
+    ctx.strokeStyle = CONFIG.colors.beltInner;
+    ctx.shadowBlur = 0;
+    ctx.stroke();
+    ctx.restore();
+}
+
+function drawFlowArrows(ctx, rect) {
+    const P = CONFIG.padding;
+    const C = CONFIG.cellSize;
+    const path = getPathFromRect(rect);
+    if (path.length < 2) return;
+    const time = Date.now() / 800;
+    const offset = time % 1;
+    ctx.save();
+    ctx.lineWidth = 3;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    if (state.isRunning) {
+        ctx.strokeStyle = CONFIG.colors.beltActive;
+        ctx.shadowColor = "#00ffcc";
+        ctx.shadowBlur = 12;
+    } else {
+        ctx.strokeStyle = "#444";
+        ctx.shadowBlur = 0;
+    }
+    for (let i = 0; i < path.length; i++) {
+        let curr = path[i];
+        let next = path[(i + 1) % path.length];
+        let cx = P + curr.x * C + C/2;
+        let cy = P + curr.y * C + C/2;
+        let nx = P + next.x * C + C/2;
+        let ny = P + next.y * C + C/2;
+        let ix = cx + (nx - cx) * offset;
+        let iy = cy + (ny - cy) * offset;
+        let angle = Math.atan2(ny - cy, nx - cx);
+        ctx.save();
+        ctx.translate(ix, iy);
+        ctx.rotate(angle);
+        ctx.beginPath();
+        ctx.moveTo(-5, -5); ctx.lineTo(2, 0); ctx.lineTo(-5, 5);
+        ctx.stroke();
+        ctx.restore();
+    }
+    ctx.restore();
+}
+
+function drawBeltForeground(rect) {
+    let isActive = state.isRunning;
+    let isDrawing = state.interactionMode === 'DRAW';
+    ctx.save();
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    drawPipePath(ctx, rect);
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.15)";
+    ctx.stroke();
+    drawFlowArrows(ctx, rect);
+    if(isDrawing) {
+         drawPipePath(ctx, rect);
+         ctx.lineWidth = CONFIG.cellSize;
+         let isError = (state.movesUsed >= state.maxMoves);
+         ctx.strokeStyle = isError ? "rgba(255, 0, 85, 0.3)" : "rgba(0, 255, 204, 0.15)";
+         ctx.stroke();
+    }
+    ctx.restore();
+}
+
+function drawOrganelle(x, y, obj) {
+    let r = (CONFIG.cellSize / 2 - 12) * obj.scale;
+    let color = CONFIG.colors.types[obj.type];
+
+    ctx.save();
+
+    if (obj.isAnchor) {
+        ctx.beginPath();
+        ctx.arc(x, y, r + 5, 0, Math.PI*2);
+        ctx.strokeStyle = "#fff";
+        ctx.lineWidth = 2;
+        ctx.setLineDash([3, 3]);
+        ctx.stroke();
+    }
+
+    // Flux efekti: Toplar birleştikçe parlaklık artar
+    let fluxPower = (obj.count - 1) * 8;
+    ctx.shadowBlur = 20 + fluxPower;
+    ctx.shadowColor = color.glow;
+
+    ctx.fillStyle = color.hex;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI*2);
+    ctx.fill();
+
+    ctx.shadowBlur = 0;
+
+    // Buz Efekti (Overlay + Sayı)
+    if (obj.frozenCount > 0) {
+        ctx.fillStyle = "rgba(0, 200, 255, 0.4)";
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI*2);
+        ctx.fill();
+
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(x-6, y-6); ctx.lineTo(x+6, y+6);
+        ctx.moveTo(x+6, y-6); ctx.lineTo(x-6, y+6);
+        ctx.stroke();
+
+        ctx.fillStyle = "#fff";
+        ctx.font = "bold 20px Arial";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.shadowColor = "#00ccff";
+        ctx.shadowBlur = 5;
+        ctx.fillText(obj.frozenCount, x, y - 8);
+    }
+    // Fitil Efekti (Sayaç)
+    else if (obj.fuse > 0) {
+        ctx.fillStyle = "#fff";
+        ctx.font = "bold 18px Arial";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.shadowColor = "#ffaa00";
+        ctx.shadowBlur = 5;
+        ctx.fillText(obj.fuse, x, y);
+
+        // Küçük ikon
+        ctx.fillStyle = "#ff5500";
+        ctx.beginPath();
+        ctx.arc(x + r - 4, y - r + 4, 5, 0, Math.PI*2);
+        ctx.fill();
+    } else {
+        // Normal top (Nucleus)
+        ctx.fillStyle = "rgba(255,255,255,0.8)";
+        ctx.beginPath();
+        ctx.arc(x - r*0.3, y - r*0.3, r * 0.25, 0, Math.PI*2);
+        ctx.fill();
+    }
+
+    ctx.restore();
+}
+
+function drawObstacle(x, y) {
+    let s = CONFIG.cellSize - 14;
+    ctx.fillStyle = CONFIG.colors.obstacle;
+    ctx.beginPath();
+    ctx.roundRect(x - s/2, y - s/2, s, s, 6);
+    ctx.fill();
+    ctx.strokeStyle = "#444";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(x - s/2 + 5, y - s/2 + 5);
+    ctx.lineTo(x + s/2 - 5, y + s/2 - 5);
+    ctx.moveTo(x + s/2 - 5, y - s/2 + 5);
+    ctx.lineTo(x - s/2 + 5, y + s/2 - 5);
+    ctx.stroke();
+}
+
+function spawnParticles(gx, gy, type) {
+    let cx = CONFIG.padding + gx * CONFIG.cellSize + CONFIG.cellSize/2;
+    let cy = CONFIG.padding + gy * CONFIG.cellSize + CONFIG.cellSize/2;
+    let color = CONFIG.colors.types[type].hex;
+    for(let i=0; i<12; i++) {
+        state.particles.push({
+            x: cx, y: cy,
+            vx: (Math.random() - 0.5) * 10, vy: (Math.random() - 0.5) * 10,
+            life: 1.0, color: color
+        });
+    }
+}
+
+function spawnConfetti() {
+    let cx = canvas.width / 2;
+    let cy = canvas.height / 2;
+    for(let i=0; i<50; i++) {
+        state.particles.push({
+            x: cx, y: cy,
+            vx: (Math.random() - 0.5) * 20, vy: (Math.random() - 0.5) * 20,
+            life: 2.0, color: `hsl(${Math.random()*360}, 100%, 50%)`
+        });
+    }
+}
+
+function updateParticles() {
+    for (let i = state.particles.length - 1; i >= 0; i--) {
+        let p = state.particles[i];
+        p.x += p.vx; p.y += p.vy;
+        p.vx *= 0.95; p.vy *= 0.95;
+        p.life -= 0.03;
+        if(p.life <= 0) state.particles.splice(i, 1);
+        else {
+            ctx.globalAlpha = p.life;
+            ctx.fillStyle = p.color;
+            ctx.fillRect(p.x, p.y, 4, 4);
+            ctx.globalAlpha = 1.0;
+        }
+    }
+}
+
+// --- INPUT ---
+
+function getMouseGrid(e) {
+    let rect = canvas.getBoundingClientRect();
+    let cx = e.clientX || (e.touches ? e.touches[0].clientX : 0);
+    let cy = e.clientY || (e.touches ? e.touches[0].clientY : 0);
+    let x = cx - rect.left - CONFIG.padding;
+    let y = cy - rect.top - CONFIG.padding;
+    let gx = Math.floor(x / CONFIG.cellSize);
+    let gy = Math.floor(y / CONFIG.cellSize);
+    return {gx, gy};
+}
+
+function startInput(e) {
+    e.preventDefault();
+    if (state.isLevelLoading || state.gameOver) return;
+
+    let m = getMouseGrid(e);
+
+    if(m.gx < 0 || m.gx >= CONFIG.gridSize || m.gy < 0 || m.gy >= CONFIG.gridSize) return;
+
+    let clickedOnBelt = false;
+    if (state.beltRect.w > 0) {
+        const path = getPathFromRect(state.beltRect);
+        clickedOnBelt = path.some(p => p.x === m.gx && p.y === m.gy);
+    }
+
+    if (clickedOnBelt) {
+        state.interactionMode = 'RUN';
+        state.isRunning = true;
+        state.runStartTime = Date.now();
+        state.didTickDuringHold = false;
+        canvas.style.cursor = "progress";
+    } else {
+        if (state.movesUsed < state.maxMoves) {
+            state.interactionMode = 'DRAW';
+            state.dragStart = m;
+            state.currentDragRect = {x: m.gx, y: m.gy, w: 1, h: 1};
+            state.isRunning = false;
+            state.beltRect = {x:0, y:0, w:0, h:0};
+            canvas.style.cursor = "crosshair";
+        } else {
+            uiLimit.classList.add('error-text');
+            setTimeout(() => uiLimit.classList.remove('error-text'), 300);
+        }
+    }
+}
+
+function moveInput(e) {
+    e.preventDefault();
+
+    if (state.interactionMode === 'DRAW') {
+        let m = getMouseGrid(e);
+        m.gx = Math.max(0, Math.min(CONFIG.gridSize - 1, m.gx));
+        m.gy = Math.max(0, Math.min(CONFIG.gridSize - 1, m.gy));
+
+        let x = Math.min(state.dragStart.gx, m.gx);
+        let y = Math.min(state.dragStart.gy, m.gy);
+        let w = Math.abs(state.dragStart.gx - m.gx) + 1;
+        let h = Math.abs(state.dragStart.gy - m.gy) + 1;
+
+        state.currentDragRect = {x, y, w, h};
+    }
+}
+
+function endInput(e) {
+    e.preventDefault();
+
+    if (state.interactionMode === 'DRAW') {
+        let r = state.currentDragRect;
+
+        if (r && r.w * r.h > 1) {
+            state.beltRect = {...r};
+            state.isRunning = false;
+            state.movesUsed++;
+            tickFuses();
+            updateLimitUI();
+        } else {
+            state.beltRect = {x:0, y:0, w:0, h:0};
+        }
+        state.currentDragRect = null;
+    }
+    else if (state.interactionMode === 'RUN') {
+        state.isRunning = false;
+        canvas.style.cursor = "crosshair";
+
+        let duration = Date.now() - state.runStartTime;
+        if (duration < 250 && !state.didTickDuringHold) {
+            runSingleTick();
+        }
+    }
+
+    state.interactionMode = null;
+}
+
+canvas.addEventListener('mousedown', startInput);
+window.addEventListener('mousemove', moveInput);
+window.addEventListener('mouseup', endInput);
+
+canvas.addEventListener('touchstart', startInput, {passive: false});
+window.addEventListener('touchmove', moveInput, {passive: false});
+window.addEventListener('touchend', endInput);
+
+initLevel(0);
+setInterval(updateLoop, 1000 / 60);
+draw();
+
+</script>
+</body>
+</html>
